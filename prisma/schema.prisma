@@ -1,0 +1,397 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  passwordHash   String
+  name           String
+  role           String   @default("CLIENT") // OWNER | ADMIN | MANAGER | PHARMACIST | CLIENT
+  phone          String?
+  licenseNumber  String?
+  branchId       String?
+  branch         PharmacyBranch? @relation(fields: [branchId], references: [id])
+  emailVerified  Boolean  @default(false)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sessions             Session[]
+  verificationTokens   VerificationToken[]
+  assignedRx           Prescription[]          @relation("PharmacistRx")
+  stageEvents          PrescriptionStageEvent[]
+  verificationLogs     ClinicalVerificationLog[]
+  createdQuotes        PharmacyQuote[]
+  counselingActivities CounselingActivity[]
+  savedClinics         SavedClinic[]
+  notifications        Notification[]
+  supportTickets       SupportTicket[]         @relation("TicketCreator")
+  assignedTickets      SupportTicket[]         @relation("TicketAssignee")
+  auditLogs            AuditLog[]
+  ownedClinics         PartnerClinic[]         @relation("ClinicOwner")
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  tokenHash String    @unique
+  type      String    // EMAIL_VERIFY | PASSWORD_RESET
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model DevOutbox {
+  id           String   @id @default(cuid())
+  toEmail      String
+  subject      String
+  body         String
+  type         String
+  tokenPreview String?
+  createdAt    DateTime @default(now())
+}
+
+model PharmacyBranch {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  address       String
+  city          String
+  state         String
+  zip           String
+  phone         String
+  deaNumber     String
+  npiNumber     String
+  isActive      Boolean  @default(true)
+  dailyCapacity Int      @default(250)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users          User[]
+  clinics        PartnerClinic[]
+  batches        InventoryBatch[]
+  prescriptions  Prescription[]
+  quotes         PharmacyQuote[]
+  tickets        SupportTicket[]
+  billingRecords BillingRecord[]
+}
+
+model PartnerClinic {
+  id            String   @id @default(cuid())
+  name          String
+  type          String   @default("PATIENT") // PATIENT | CLINIC
+  email         String
+  phone         String
+  address       String
+  npiNumber     String?
+  insurancePlan String?
+  branchId      String
+  branch        PharmacyBranch @relation(fields: [branchId], references: [id])
+  ownerUserId   String?
+  ownerUser     User?    @relation("ClinicOwner", fields: [ownerUserId], references: [id])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  prescriptions Prescription[]
+  quotes        PharmacyQuote[]
+  savedBy       SavedClinic[]
+}
+
+model SavedClinic {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId  String
+  clinic    PartnerClinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  notes     String?
+  createdAt DateTime      @default(now())
+
+  @@unique([userId, clinicId])
+}
+
+model Medication {
+  id                    String   @id @default(cuid())
+  ndc                   String   @unique
+  name                  String
+  genericName           String
+  dosageForm            String
+  strength              String
+  manufacturer          String
+  deaSchedule           String   @default("NONE") // NONE | CII | CIII | CIV | CV
+  unitPriceCents        Int
+  requiresRefrigeration Boolean  @default(false)
+  interactionNotes      String?
+  isActive              Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  batches           InventoryBatch[]
+  prescriptionItems PrescriptionItem[]
+  quoteItems        QuoteLineItem[]
+}
+
+model InventoryBatch {
+  id               String         @id @default(cuid())
+  branchId         String
+  branch           PharmacyBranch @relation(fields: [branchId], references: [id])
+  medicationId     String
+  medication       Medication     @relation(fields: [medicationId], references: [id])
+  lotNumber        String
+  quantityOnHand   Int
+  reorderThreshold Int            @default(50)
+  unitCostCents    Int
+  expiryDate       DateTime
+  receivedAt       DateTime       @default(now())
+  supplierName     String
+  status           String         @default("ACTIVE") // ACTIVE | QUARANTINED | EXPIRED | DEPLETED
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  prescriptionItems PrescriptionItem[]
+}
+
+model Prescription {
+  id                 String         @id @default(cuid())
+  rxNumber           String         @unique
+  branchId           String
+  branch             PharmacyBranch @relation(fields: [branchId], references: [id])
+  patientClinicId    String
+  patientClinic      PartnerClinic  @relation(fields: [patientClinicId], references: [id])
+  prescriberName     String
+  prescriberNpi      String
+  pharmacistId       String?
+  pharmacist         User?          @relation("PharmacistRx", fields: [pharmacistId], references: [id])
+  stage              String         @default("RECEIVED") // RECEIVED | INSURANCE_CHECK | COMPOUNDING_PACKING | PHARMACIST_VERIFY | READY_FOR_PICKUP | DISPENSED | CANCELLED
+  priority           String         @default("ROUTINE") // ROUTINE | URGENT | STAT
+  notes              String?
+  interactionChecked Boolean        @default(false)
+  controlledVerified Boolean        @default(false)
+  subtotalCents      Int            @default(0)
+  insuranceCopayCents Int           @default(0)
+  discountCents      Int            @default(0)
+  taxCents           Int            @default(0)
+  commissionCents    Int            @default(0)
+  totalCents         Int            @default(0)
+  paymentStatus      String         @default("PENDING") // PENDING | SUCCEEDED | FAILED | CANCELLED
+  promoCode          String?
+  dueDate            DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  items            PrescriptionItem[]
+  stageEvents      PrescriptionStageEvent[]
+  verificationLogs ClinicalVerificationLog[]
+  quotes           PharmacyQuote[]
+  counselingLogs   CounselingActivity[]
+  milestones       DeliveryMilestone[]
+  billingRecords   BillingRecord[]
+}
+
+model PrescriptionItem {
+  id              String          @id @default(cuid())
+  prescriptionId  String
+  prescription    Prescription    @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  medicationId    String
+  medication      Medication      @relation(fields: [medicationId], references: [id])
+  batchId         String?
+  batch           InventoryBatch? @relation(fields: [batchId], references: [id])
+  quantity        Int
+  daysSupply      Int             @default(30)
+  sigInstructions String
+  unitPriceCents  Int
+  lineTotalCents  Int
+}
+
+model PrescriptionStageEvent {
+  id             String       @id @default(cuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  fromStage      String?
+  toStage        String
+  actorId        String
+  actor          User         @relation(fields: [actorId], references: [id])
+  actorRole      String
+  note           String?
+  createdAt      DateTime     @default(now())
+}
+
+model ClinicalVerificationLog {
+  id                 String       @id @default(cuid())
+  prescriptionId     String
+  prescription       Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  pharmacistId       String
+  pharmacist         User         @relation(fields: [pharmacistId], references: [id])
+  interactionStatus  String       // CLEAR | MODERATE_ALERT | SEVERE_CONTRAINDICATION
+  deaCheckPassed     Boolean      @default(true)
+  counselingProvided Boolean      @default(false)
+  notes              String
+  createdAt          DateTime     @default(now())
+}
+
+model PharmacyQuote {
+  id                     String         @id @default(cuid())
+  quoteNumber            String         @unique
+  branchId               String
+  branch                 PharmacyBranch @relation(fields: [branchId], references: [id])
+  patientClinicId        String
+  patientClinic          PartnerClinic  @relation(fields: [patientClinicId], references: [id])
+  createdById            String
+  createdBy              User           @relation(fields: [createdById], references: [id])
+  prescriptionId         String?
+  prescription           Prescription?  @relation(fields: [prescriptionId], references: [id])
+  status                 String         @default("DRAFT") // DRAFT | SENT | ACCEPTED | DECLINED | PAID | CANCELLED
+  promoCode              String?
+  subtotalCents          Int            @default(0)
+  insuranceCoverageCents Int            @default(0)
+  discountCents          Int            @default(0)
+  taxCents               Int            @default(0)
+  totalCents             Int            @default(0)
+  validUntil             DateTime?
+  notes                  String?
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+
+  items          QuoteLineItem[]
+  billingRecords BillingRecord[]
+}
+
+model QuoteLineItem {
+  id             String        @id @default(cuid())
+  quoteId        String
+  quote          PharmacyQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  medicationId   String?
+  medication     Medication?   @relation(fields: [medicationId], references: [id])
+  description    String
+  quantity       Int
+  unitPriceCents Int
+  lineTotalCents Int
+}
+
+model PromoCopayRule {
+  id               String    @id @default(cuid())
+  code             String    @unique
+  description      String
+  discountType     String    // PERCENT | FIXED_CENTS
+  value            Int
+  maxDiscountCents Int       @default(50000)
+  minSubtotalCents Int       @default(0)
+  isActive         Boolean   @default(true)
+  expiresAt        DateTime?
+  createdAt        DateTime  @default(now())
+}
+
+model GlobalRuleConfig {
+  id                              String   @id @default(cuid())
+  key                             String   @unique @default("DEFAULT")
+  taxRateBps                      Int      @default(625) // 6.25%
+  maxDiscountPercent              Int      @default(35)
+  pharmacistCommissionBps         Int      @default(450) // 4.50%
+  controlledSubstanceDualVerify   Boolean  @default(true)
+  updatedById                     String?
+  updatedAt                       DateTime @updatedAt
+}
+
+model CounselingActivity {
+  id               String       @id @default(cuid())
+  prescriptionId   String
+  prescription     Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  pharmacistId     String
+  pharmacist       User         @relation(fields: [pharmacistId], references: [id])
+  channel          String       // IN_PERSON | PHONE | VIDEO | PORTAL
+  durationMinutes  Int          @default(10)
+  summary          String
+  followUpRequired Boolean      @default(false)
+  followUpDate     DateTime?
+  createdAt        DateTime     @default(now())
+}
+
+model DeliveryMilestone {
+  id             String       @id @default(cuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  title          String
+  status         String       @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  completedAt    DateTime?
+  notes          String?
+  createdAt      DateTime     @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  category  String   // RX_UPDATE | EXPIRY_ALERT | LOW_STOCK | QUOTE | SYSTEM
+  isRead    Boolean  @default(false)
+  linkUrl   String?
+  createdAt DateTime @default(now())
+}
+
+model SupportTicket {
+  id             String          @id @default(cuid())
+  ticketNumber   String          @unique
+  userId         String
+  user           User            @relation("TicketCreator", fields: [userId], references: [id])
+  branchId       String?
+  branch         PharmacyBranch? @relation(fields: [branchId], references: [id])
+  subject        String
+  description    String
+  category       String          // REFILL | BILLING | INSURANCE | COMPLIANCE | GENERAL
+  priority       String          @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  status         String          @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED | CLOSED
+  assignedToId   String?
+  assignedTo     User?           @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  resolutionNote String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  actor        User?    @relation(fields: [actorId], references: [id])
+  actorRole    String?
+  action       String
+  entityType   String
+  entityId     String?
+  ipAddress    String?
+  metadataJson String?
+  createdAt    DateTime @default(now())
+}
+
+model BillingRecord {
+  id              String         @id @default(cuid())
+  prescriptionId  String?
+  prescription    Prescription?  @relation(fields: [prescriptionId], references: [id])
+  quoteId         String?
+  quote           PharmacyQuote? @relation(fields: [quoteId], references: [id])
+  branchId        String
+  branch          PharmacyBranch @relation(fields: [branchId], references: [id])
+  amountCents     Int
+  commissionCents Int            @default(0)
+  status          String         // SUCCEEDED | FAILED | CANCELLED | ESCROW_HELD
+  paymentMethod   String         @default("SANDBOX_CARD")
+  referenceCode   String         @unique
+  createdAt       DateTime       @default(now())
+}
